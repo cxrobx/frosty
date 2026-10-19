@@ -38,8 +38,9 @@ still looks enabled. Remove Frosty from the list with **−**, then add it again
 
 Needs Xcode 16+ and [XcodeGen](https://github.com/yonaskolb/XcodeGen)
 (`brew install xcodegen`). `scripts/install.sh` builds a Release copy, installs it into
-`/Applications` and re-signs it with the first Apple Development identity in your
-keychain, so the Accessibility grant survives rebuilds (set `FROSTY_SIGN_IDENTITY` to pick
+`/Applications` and re-signs it with the first Developer ID Application identity in your
+keychain (Apple Development if there is none). Signed like a release, a rebuild keeps the
+release's Accessibility grant (set `FROSTY_SIGN_IDENTITY` to pick
 another, or `-` to stay ad-hoc; on a managed Mac where `/Applications` is locked, set
 `FROSTY_APP_DIR=~/Applications`).
 

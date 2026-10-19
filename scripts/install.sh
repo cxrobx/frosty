@@ -4,18 +4,24 @@
 # Set FROSTY_APP_DIR to install somewhere else, e.g. ~/Applications on a managed Mac
 # where /Applications is not writable.
 #
-# The installed app is re-signed with the first "Apple Development" identity in the
-# keychain (security find-identity -v -p codesigning). macOS ties an ad-hoc signed
-# app's Accessibility grant to that exact build, so badges and App Menu stop working
-# after every rebuild; a real identity keeps one grant across rebuilds. Set
-# FROSTY_SIGN_IDENTITY to pick another identity, or to "-" to leave it ad-hoc.
+# The installed app is re-signed with the first "Developer ID Application" identity in
+# the keychain (security find-identity -v -p codesigning), the same kind of identity a
+# release carries. macOS records a Developer ID app's Accessibility grant as "App Store
+# or Developer ID from this team", so a build signed with Apple Development (or ad-hoc)
+# never satisfies it: badges and App Menu stay dead however often the grant is removed
+# and re-added. With no Developer ID identity it falls back to Apple Development, which
+# then needs its own grant. Set FROSTY_SIGN_IDENTITY to pick another identity, or to "-"
+# to leave it ad-hoc.
 #
 # This is the local-dev install. Releases come from scripts/release.sh (Developer ID,
 # notarized).
 set -eu
 cd "$(dirname "$0")/.."
 APP_DIR="${FROSTY_APP_DIR:-/Applications}"
-SIGN_IDENTITY="${FROSTY_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null \
+IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null)"
+SIGN_IDENTITY="${FROSTY_SIGN_IDENTITY:-$(printf '%s\n' "$IDENTITIES" \
+    | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1)}"
+SIGN_IDENTITY="${SIGN_IDENTITY:-$(printf '%s\n' "$IDENTITIES" \
     | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -n 1)}"
 
 xcodegen generate --quiet
