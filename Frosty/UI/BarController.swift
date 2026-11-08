@@ -495,9 +495,11 @@ final class BarController {
         hideWork?.cancel()
         hideWork = nil
         model.edit { $0.display = target.displayUUID }
-        shown = false
-        layout(animated: false)
-        setShown(true)
+        // Park it directly: `layout` forces `shown` on while auto-hide is off,
+        // so parking through it put the bar straight in place and it popped in.
+        panel.setFrame(frame(shown: false), display: false)
+        shown = true
+        layout(animated: true)
     }
 
     /// Menus, Frosty's or the app's own Dock menu, hang outside the bar, and a
