@@ -25,9 +25,8 @@
 #
 # Environment (all optional):
 #   NOTARY_PROFILE      notarytool keychain profile      (default: DiskSight, same team)
-#   NOTARY_APPLE_ID     notarize as this Apple ID with the app-specific password in
-#                       $APPLE_NOTARY_PASSWORD instead of a saved profile, for a Mac whose
-#                       keychain won't keep one: secret run -k APPLE_NOTARY_PASSWORD -- ...
+#                       (a locked Mac hides it; scripts/notary.sh then uses the secrets
+#                       APPLE_NOTARY_ID + APPLE_NOTARY_PASSWORD)
 #   SIGN_IDENTITY       Developer ID Application identity (default below)
 #   TEAM_ID             Apple team                       (default CCYV5HQZCM)
 #   SPARKLE_BIN         dir with Sparkle's sign_update (default ~/.local/share/sparkle/2.10.0/bin,
@@ -143,16 +142,8 @@ PLIST_KEY="$(plist_get "$PLIST_SRC" SUPublicEDKey)"
 # only ed_sign's own pipe needs it.
 [[ -z "${SPARKLE_ED_PRIVATE_FROSTY:-}" ]] || export -n SPARKLE_ED_PRIVATE_FROSTY
 
-# How notarytool signs in: the saved profile, or an Apple ID and app-specific password.
-if [[ -n "${NOTARY_APPLE_ID:-}" ]]; then
-    [[ -n "${APPLE_NOTARY_PASSWORD:-}" ]] || die "NOTARY_APPLE_ID needs \$APPLE_NOTARY_PASSWORD (secret run -k APPLE_NOTARY_PASSWORD -- ...)"
-    export -n APPLE_NOTARY_PASSWORD
-    NOTARY_AUTH=(--apple-id "$NOTARY_APPLE_ID" --team-id "${TEAM_ID:-CCYV5HQZCM}" --password "$APPLE_NOTARY_PASSWORD")
-    NOTARY_NAME="Apple ID $NOTARY_APPLE_ID"
-else
-    NOTARY_AUTH=(--keychain-profile "$NOTARY_PROFILE")
-    NOTARY_NAME="notary profile '$NOTARY_PROFILE'"
-fi
+# How notarytool signs in: the saved profile, or the secrets while the screen is locked.
+. "$ROOT/scripts/notary.sh"
 
 ed_sign() { # ed_sign FILE: print the base64 EdDSA signature (see SPARKLE_ED_PRIVATE_FROSTY above)
     if [[ -n "${SPARKLE_ED_PRIVATE_FROSTY:-}" ]]; then
@@ -173,9 +164,9 @@ ok "Sparkle tools: $SPARKLE_BIN; signing key matches SUPublicEDKey"
 # 4. Credentials. Stop rather than invent any.
 grep -qF "\"$SIGN_IDENTITY\"" <<<"$(security find-identity -v -p codesigning)" \
     || die "signing identity not in the keychain: $SIGN_IDENTITY"
-xcrun notarytool history "${NOTARY_AUTH[@]}" >/dev/null 2>&1 \
-    || die "notarytool cannot sign in with $NOTARY_NAME; fix it, or set NOTARY_PROFILE or NOTARY_APPLE_ID (this script never creates credentials)"
-ok "identity and $NOTARY_NAME usable"
+notary_init "$NOTARY_PROFILE" "$TEAM_ID" \
+    || die "notarytool cannot sign in with the keychain profile '$NOTARY_PROFILE' or the secrets APPLE_NOTARY_ID + APPLE_NOTARY_PASSWORD (this script never creates credentials)"
+ok "identity usable; notarizing with $NOTARY_VIA"
 
 if $PUBLISH; then
     command -v gh >/dev/null || die "--publish needs the gh CLI"
@@ -207,11 +198,11 @@ run_quiet() { # run_quiet LOGFILE cmd...: show the tail of the log only on failu
 notarize() { # notarize FILE: submit, wait, insist on Accepted
     local file="$1" status id result
     result="$WORK/notary-$(basename "$file").plist"
-    xcrun notarytool submit "$file" "${NOTARY_AUTH[@]}" --wait --output-format plist >"$result" \
+    notary submit "$file" --wait --output-format plist >"$result" \
         || { cat "$result" >&2; die "notarytool failed for $(basename "$file")"; }
     status="$(plutil -extract status raw -o - "$result")"; id="$(plutil -extract id raw -o - "$result")"
     if [[ "$status" != "Accepted" ]]; then
-        xcrun notarytool log "$id" "${NOTARY_AUTH[@]}" >&2 || true
+        notary log "$id" >&2 || true
         die "notarization of $(basename "$file") ended '$status' (submission $id)"
     fi
     ok "notarized $(basename "$file") (submission $id)"
