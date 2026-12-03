@@ -554,20 +554,27 @@ final class BarController {
 /// `GlassMaterialProvider.Configuration.dock`, non-adaptive); AppKit's view gets
 /// the same variant and adaptivity through private keys, but blurs and lightens
 /// its backdrop far more and leaves edge refraction off, so the bar read as
-/// frosted next to the Dock. Its backdrop filter is retuned after every layout,
-/// since AppKit rebuilds it. If any of this goes away, it is plain glass.
+/// frosted next to the Dock. AppKit builds the backdrop filter a moment after
+/// the view reaches a window and rebuilds it when it likes, without a layout,
+/// so the tuning is retried until the filter exists and checked again every
+/// second; untuned, the bar is the flat, cloudy glass seen on macOS 27. If any
+/// of this goes away, it is plain glass.
 @available(macOS 26.0, *)
 private final class DockGlassView: NSGlassEffectView {
     /// `GlassMaterialProvider.Variant.dock`.
     private static let dockVariant = 2
     /// `_NSGlassEffectViewAdaptiveAppearance`: 0 automatic, 1 off, 2 on.
     private static let adaptiveOff = 1
-    /// Matched by eye against the Dock over the same backdrop.
+    /// Matched by eye against the Dock over the same backdrop (macOS 27).
     private static let filterTuning: [String: Double] = [
         "inputRefractionOpacity": 1,      // AppKit: 0
-        "inputBlurRadius": 1.5,           // AppKit: 5.8
-        "inputFaceColorMatrixWhite": 0.75 // AppKit: 0.95
+        "inputBlurRadius": 0.5,           // AppKit: 5.8 to 7.2, by size
+        "inputFaceColorMatrixWhite": 0.9  // AppKit: 0.95
     ]
+    /// Checks the tuning is still in place while the view is in a window.
+    private var watchdog: Timer?
+    /// Retries left while AppKit has yet to build the backdrop filter.
+    private var retries = 0
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -591,13 +598,30 @@ private final class DockGlassView: NSGlassEffectView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        watchdog?.invalidate()
+        watchdog = nil
+        guard window != nil else { return }
+        retries = 40
         tuneBackdrop()
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.tuneBackdrop() }
+        RunLoop.main.add(timer, forMode: .common)
+        watchdog = timer
     }
+
+    deinit { watchdog?.invalidate() }
 
     private func tuneBackdrop() {
         guard let layer, let backdrop = Self.backdrop(in: layer),
               let filter = backdrop.filters?.first as? NSObject,
-              filter.description == "glassBackground" else { return }
+              filter.description == "glassBackground" else {
+            // Not built yet: try again shortly rather than wait for the watchdog.
+            if retries > 0, window != nil {
+                retries -= 1
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.tuneBackdrop() }
+            }
+            return
+        }
+        retries = 0
         for (key, value) in Self.filterTuning where (filter.value(forKey: key) as? Double) != value {
             backdrop.setValue(value, forKeyPath: "filters.glassBackground.\(key)")
         }
