@@ -227,11 +227,13 @@ final class BarController {
             reservation.set(nil)
             return
         }
-        let wasReserved = reservation.current != nil
+        let previous = reservation.current
         reservation.set(ReservedStrip.rect(bottomOf: screen.frame, height: hosting.fittingSize.height + gap,
                                            primaryHeight: primary.frame.height))
-        // Windows filled while the bar was auto-hiding now sit under it.
-        if !wasReserved, reservation.current != nil { trimmer.trimAll() }
+        guard let current = reservation.current, current != previous else { return }
+        // Windows filled while the bar was auto-hiding now sit under it; after
+        // a change of icon size, windows that stopped at the old top follow it.
+        trimmer.trimAll(previous: previous)
     }
 
     private func showGroup(_ name: String?) {

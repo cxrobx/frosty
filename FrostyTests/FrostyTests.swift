@@ -415,4 +415,26 @@ final class TrimmedHeightTests: XCTestCase {
         XCTAssertNil(ReservedStrip.trimmedHeight(windowTop: 1000, windowHeight: 117, windowMinX: 0, windowMaxX: 400,
                                                  strip: strip))
     }
+
+    func testAWindowAtTheOldBarTopFollowsANewHeight() {
+        let old = CGRect(x: 0, y: 1056, width: 1728, height: 61)
+        let taller = CGRect(x: 0, y: 1036, width: 1728, height: 81)
+        XCTAssertEqual(ReservedStrip.trimmedHeight(windowTop: 33, windowHeight: 1023, windowMinX: 0, windowMaxX: 1728,
+                                                   strip: taller, previous: old), 1003)
+        XCTAssertEqual(ReservedStrip.trimmedHeight(windowTop: 33, windowHeight: 1003, windowMinX: 0, windowMaxX: 1728,
+                                                   strip: old, previous: taller), 1023)
+    }
+
+    func testAWindowAlreadyAtTheBarTopIsLeftAlone() {
+        let strip = CGRect(x: 0, y: 1056, width: 1728, height: 61)
+        XCTAssertNil(ReservedStrip.trimmedHeight(windowTop: 33, windowHeight: 1023, windowMinX: 0, windowMaxX: 1728,
+                                                 strip: strip, previous: strip))
+    }
+
+    func testOnlyTheOldBarTopMovesWithANewHeight() {
+        let old = CGRect(x: 0, y: 1056, width: 1728, height: 61)
+        let taller = CGRect(x: 0, y: 1036, width: 1728, height: 81)
+        XCTAssertNil(ReservedStrip.trimmedHeight(windowTop: 33, windowHeight: 900, windowMinX: 0, windowMaxX: 1728,
+                                                 strip: taller, previous: old))
+    }
 }

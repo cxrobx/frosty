@@ -10,6 +10,11 @@ import ApplicationServices
 /// so Frosty watches every app's windows through Accessibility and trims a
 /// window that lands there to stop above the bar. A window dragged partly off
 /// the bottom doesn't end exactly on the edge, so it is left alone.
+///
+/// A window can also arrive already that tall without ever being resized:
+/// an app restoring its saved size at launch, or a new window opened at the
+/// full height of the screen. So new windows, the focused window and the
+/// windows of the app being switched to are checked too.
 final class WindowTrimmer {
     /// The strip to keep windows out of (window server coordinates), or nil
     /// while the bar auto-hides.
@@ -20,7 +25,10 @@ final class WindowTrimmer {
 
     /// Fill animates; check once it has settled.
     private static let settle: TimeInterval = 0.3
-    private static let notifications = [kAXWindowResizedNotification, kAXWindowMovedNotification]
+    private static let notifications = [kAXWindowResizedNotification, kAXWindowMovedNotification,
+                                        kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification]
+    /// An app that has just launched may not answer Accessibility yet.
+    private static let launchRetry: TimeInterval = 1
 
     init(strip: @escaping () -> CGRect?) {
         self.strip = strip
@@ -30,7 +38,17 @@ final class WindowTrimmer {
         let center = NSWorkspace.shared.notificationCenter
         workspaceObservers = [
             center.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] note in
-                if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { self?.watch(app) }
+                guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+                self?.watch(app)
+                DispatchQueue.main.asyncAfter(deadline: .now() + Self.launchRetry) { [weak self] in
+                    self?.watch(app)
+                    self?.trimWindows(of: app)
+                }
+            },
+            center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+                guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+                self?.watch(app)
+                self?.trimWindows(of: app)
             },
             center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
                 if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication { self?.unwatch(app) }
@@ -54,23 +72,33 @@ final class WindowTrimmer {
         }, &observer) == .success, let observer else { return }
         let appElement = AXUIElementCreateApplication(pid)
         let refcon = Unmanaged.passUnretained(self).toOpaque()
-        for name in Self.notifications {
-            AXObserverAddNotification(observer, appElement, name as CFString, refcon)
+        // An app still starting up refuses; leave it unwatched so the next try adds it.
+        let added = Self.notifications.filter {
+            AXObserverAddNotification(observer, appElement, $0 as CFString, refcon) == .success
         }
+        guard !added.isEmpty else { return }
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
         observers[pid] = observer
     }
 
-    /// Trims every window already filled, for when the bar starts staying up.
-    func trimAll() {
+    /// Trims every window already filled, for when the bar starts staying up,
+    /// or moves windows that stopped at the `previous` strip's top to the new
+    /// one, for when the bar changes height.
+    func trimAll(previous: CGRect? = nil) {
         guard AXIsProcessTrusted(), strip() != nil else { return }
-        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && app.processIdentifier != getpid() {
-            var value: AnyObject?
-            guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(app.processIdentifier),
-                                                kAXWindowsAttribute as CFString, &value) == .success,
-                  let windows = value as? [AXUIElement] else { continue }
-            windows.forEach(trim)
+        for app in NSWorkspace.shared.runningApplications {
+            trimWindows(of: app, previous: previous)
         }
+    }
+
+    private func trimWindows(of app: NSRunningApplication, previous: CGRect? = nil) {
+        guard AXIsProcessTrusted(), strip() != nil, app.activationPolicy == .regular,
+              app.processIdentifier != getpid() else { return }
+        var value: AnyObject?
+        guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(app.processIdentifier),
+                                            kAXWindowsAttribute as CFString, &value) == .success,
+              let windows = value as? [AXUIElement] else { return }
+        for window in windows { trim(window, previous: previous) }
     }
 
     private func unwatch(_ app: NSRunningApplication) {
@@ -90,16 +118,22 @@ final class WindowTrimmer {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.settle, execute: work)
     }
 
-    private func trim(_ window: AXUIElement) {
-        guard let strip = strip(), !isFullScreen(window),
+    private func trim(_ window: AXUIElement, previous: CGRect? = nil) {
+        guard let strip = strip(), !isFullScreen(window), !isMinimized(window),
               let origin = point(window, kAXPositionAttribute), let size = size(window, kAXSizeAttribute),
               let height = ReservedStrip.trimmedHeight(windowTop: origin.y, windowHeight: size.height,
                                                        windowMinX: origin.x, windowMaxX: origin.x + size.width,
-                                                       strip: strip) else { return }
+                                                       strip: strip, previous: previous) else { return }
         var newSize = CGSize(width: size.width, height: height)
         if let value = AXValueCreate(.cgSize, &newSize) {
             AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, value)
         }
+    }
+
+    private func isMinimized(_ window: AXUIElement) -> Bool {
+        var value: AnyObject?
+        return AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &value) == .success
+            && (value as? Bool) == true
     }
 
     private func isFullScreen(_ window: AXUIElement) -> Bool {
